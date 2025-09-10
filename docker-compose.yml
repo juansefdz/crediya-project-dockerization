@@ -1,0 +1,113 @@
+networks:
+    crediya-net:
+        driver: bridge
+
+volumes:
+    postgres_data:
+    mysql_data:
+
+services:
+    # Servicio 1: Microservicio de Autenticación (usa PostgreSQL)
+    auth-service:
+        build:
+            context: ./crediya-auth-microservice
+            dockerfile: Dockerfile
+        container_name: crediya-auth-service
+        ports:
+            - "8080:8080"
+        environment:
+            - SERVER_PORT=8080
+            - SPRING_R2DBC_URL=r2dbc:postgresql://postgres-db:5432/${POSTGRES_DB}
+            - SPRING_R2DBC_USERNAME=${POSTGRES_USER}
+            - SPRING_R2DBC_PASSWORD=${POSTGRES_PASSWORD}
+            - SPRING_FLYWAY_URL=jdbc:postgresql://postgres-db:5432/${POSTGRES_DB}
+            - SPRING_FLYWAY_USER=${POSTGRES_USER}
+            - SPRING_FLYWAY_PASSWORD=${POSTGRES_PASSWORD}
+            - SECURITY_JWT_SECRET=${JWT_SECRET}
+        networks:
+            - crediya-net
+        depends_on:
+            postgres-db:
+                condition: service_healthy
+        restart: unless-stopped
+
+    # Servicio 2: Microservicio de Solicitudes (usa MySQL)
+    application-service:
+        build:
+            context: ./crediya-application-microservice
+            dockerfile: Dockerfile
+        container_name: crediya-application-service
+        ports:
+            - "8081:8081"
+        environment:
+            - SERVER_PORT=8081
+            - SPRING_R2DBC_URL=r2dbc:mysql://mysql-db:3306/${MYSQL_DB}
+            - SPRING_R2DBC_USERNAME=${MYSQL_USER}
+            - SPRING_R2DBC_PASSWORD=${MYSQL_PASSWORD}
+            - SPRING_FLYWAY_URL=jdbc:mysql://mysql-db:3306/${MYSQL_DB}?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+            - SPRING_FLYWAY_USER=${MYSQL_USER}
+            - SPRING_FLYWAY_PASSWORD=${MYSQL_PASSWORD}
+            - AUTH_SERVICE_URL=http://auth-service:8080
+            - SECURITY_JWT_SECRET=${JWT_SECRET}
+            # Credenciales AWS
+            - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID}
+            - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY}
+            - AWS_REGION=${AWS_REGION}
+            # Queue URL completa (NO ARN)
+            - SQS_QUEUE_URL=${SQS_QUEUE_URL}
+        env_file:
+            - .env
+        networks:
+            - crediya-net
+        depends_on:
+            mysql-db:
+                condition: service_healthy
+            auth-service:
+                condition: service_started
+        restart: unless-stopped
+
+    # Servicio de Base de Datos para Autenticación
+    postgres-db:
+        image: postgres:15-alpine
+        container_name: crediya-postgres-auth
+        environment:
+            - POSTGRES_DB=${POSTGRES_DB}
+            - POSTGRES_USER=${POSTGRES_USER}
+            - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+        ports:
+            - "5433:5432"
+        volumes:
+            - postgres_data:/var/lib/postgresql/data
+        networks:
+            - crediya-net
+        healthcheck:
+            test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+            interval: 10s
+            timeout: 5s
+            retries: 5
+        restart: unless-stopped
+
+    # Servicio de Base de Datos para Solicitudes
+    mysql-db:
+        image: mysql:8.4
+        container_name: crediya-mysql-loan
+        command: >
+            --character-set-server=utf8mb4
+            --collation-server=utf8mb4_unicode_ci
+        environment:
+            - MYSQL_DATABASE=${MYSQL_DB}
+            - MYSQL_USER=${MYSQL_USER}
+            - MYSQL_PASSWORD=${MYSQL_PASSWORD}
+            - MYSQL_ROOT_PASSWORD=${MYSQL_ROOT_PASSWORD}
+        ports:
+            - "3307:3306"
+        volumes:
+            - mysql_data:/var/lib/mysql
+        networks:
+            - crediya-net
+        healthcheck:
+            test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p$${MYSQL_ROOT_PASSWORD}"]
+            interval: 10s
+            timeout: 5s
+            retries: 5
+        restart: unless-stopped
